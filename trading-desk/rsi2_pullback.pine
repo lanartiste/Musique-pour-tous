@@ -1,0 +1,25 @@
+//@version=6
+// Silence Desk — RSI(2) Pullback in Uptrend
+// Backtested 2005-2026 on SPY / QQQ / IWM with identical, untuned parameters.
+strategy("Silence Desk — RSI2 Pullback", overlay=true, initial_capital=10000,
+     default_qty_type=strategy.percent_of_equity, default_qty_value=100,
+     commission_type=strategy.commission.percent, commission_value=0.02, slippage=1)
+
+trendLen = input.int(200, "Trend SMA")
+exitLen  = input.int(5,   "Exit SMA")
+rsiLen   = input.int(2,   "RSI length")
+rsiEntry = input.float(10, "RSI entry below")
+maxBars  = input.int(10,  "Time stop (bars)")
+
+sma200 = ta.sma(close, trendLen)
+sma5   = ta.sma(close, exitLen)
+r      = ta.rsi(close, rsiLen)
+
+if strategy.position_size == 0 and close > sma200 and r < rsiEntry
+    strategy.entry("L", strategy.long)
+
+if strategy.position_size > 0 and (close > sma5 or (bar_index - strategy.opentrades.entry_bar_index(0)) >= maxBars)
+    strategy.close("L")
+
+plot(sma200, "SMA200", color.orange)
+plot(sma5, "SMA5", color.gray)
