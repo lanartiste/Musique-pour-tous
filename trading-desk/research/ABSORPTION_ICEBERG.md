@@ -54,3 +54,27 @@ Stops are tiny (0.087% ≈ $65 on BTC), so costs eat everything.
 - Not adopted.
 - The order-book part (icebergs, pulled orders) is still untested for lack of data. The executed-flow part shows no edge on 6.5 months of BTC.
 - A single filmed winning trade is not evidence.
+
+---
+## Follow-up (2026-12-21): two more clips, 6-year test (`absorb2.py`)
+**The clips**
+- **Kenneth Baggett #2:** uptrend → pullback → aggressive selling absorbed by an iceberg → buyers step in → long, target the liquidity at the highs. One winning trade (~$3k).
+- **"Key Levels + Absorption is all you need":** a 17-second NQ clip, no audio. A short at a high in front of a heatmap "liquidity wall". PnL shown: $1,245.
+
+**Test setup**
+- **Data:** Binance BTCUSDT perp 1m klines 2021-01 → 2026-11, with real taker buy/sell volume, giving 5m delta.
+- **Model A (key level fade):** the previous day's high or low is pierced with heavy one-sided aggression (≥ 2× median), the bar closes back inside in the opposite half, then an opposite delta/body bar. Fade it with RR 2.
+- **Model B (trend pullback):** uptrend (above a rising 1H EMA50), pullback ≥ 0.3% from the 24-bar high, then an absorption bar (heavy selling, delta < 0, close in the top half), then a green bar with positive delta. Long; target the 24-bar high (≥ 1R). Shorts are the mirror.
+
+| Model | n | Win% | PF @0.01% | PF no cost | Random (same entries) @0.01% / no cost |
+|---|---|---|---|---|---|
+| A, key-level fade | 773 | 38.3 | 0.94 | 0.99 | **1.09** / 1.14 |
+| A, NY 9–12 only | 161 | 31.7 | 0.73 | | |
+| B, trend pullback | 4475 | 32.7 | 0.99 | 1.05 | 0.96 / 1.02 |
+| B, NY 9–12 only | 848 | 34.6 | 1.04 | | |
+
+**Verdict**
+- **A is worse than random.** Absorption at the previous day's high/low is followed by continuation more often than by reversal.
+- **B sits within about +0.03 PF of random** in every year: dev 1.01, holdout 0.97.
+- With executed flow alone (delta, per-bar aggression), neither model has an edge.
+- **Still untested:** the order-book part (the heatmap walls and refilling icebergs). That needs L2/MBO data.
