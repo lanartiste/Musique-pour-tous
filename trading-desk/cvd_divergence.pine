@@ -1,0 +1,94 @@
+//@version=6
+// CVD (cumulative delta) divergence - Silence Desk research version.
+// Research: trading-desk/research/DELTA_DIVERGENCE.md
+// Backtest (Binance BTCUSDT perp, real taker delta, 2021-2026): 1h PF 1.17 vs random 0.99 (p95 1.12);
+// but the SAME rules on ETH perp gave no edge (0.95 vs 0.91). => PAPER / OBSERVATION ONLY.
+// Delta here = up-volume minus down-volume of lower-timeframe bars (tick-rule approximation of aggressor delta).
+strategy("CVD Divergence (research)", overlay = true, pyramiding = 0,
+     default_qty_type = strategy.percent_of_equity, default_qty_value = 10,
+     commission_type = strategy.commission.percent, commission_value = 0.01)
+
+ltf      = input.timeframe("1", "Lower timeframe for delta")
+nSw      = input.int(3, "Swing bars each side", minval = 1)
+maxGap   = input.int(60, "Max bars between the two swings")
+useLoc   = input.bool(false, "Only at key level (prev-day H/L or VWAP ±2σ)")
+rr       = input.float(2.0, "Reward : risk")
+bufPct   = input.float(0.05, "Stop buffer (%)")
+maxHold  = input.int(48, "Max bars in trade")
+
+// ---------- delta and session CVD (resets each day)
+[uv, dv] = request.security_lower_tf(syminfo.tickerid, ltf, [close > open ? volume : 0.0, close < open ? volume : 0.0])
+barDelta = array.sum(uv) - array.sum(dv)
+newDay = timeframe.change("D")
+var float cvd = 0.0
+cvd := newDay ? barDelta : cvd + barDelta
+
+// ---------- levels
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead = barmerge.lookahead_on)
+[vw, vwUp, vwDn] = ta.vwap(hlc3, newDay, 2.0)
+
+// ---------- swings confirmed nSw bars later
+ph = ta.pivothigh(high, nSw, nSw)
+pl = ta.pivotlow(low, nSw, nSw)
+cvdAtPivot = cvd[nSw]
+pivBar = bar_index - nSw
+var int   lhBar = na
+var float lhPx  = na
+var float lhCvd = na
+var int   llBar = na
+var float llPx  = na
+var float llCvd = na
+var int   lhDay = na
+var int   llDay = na
+dayId = dayofmonth(time[nSw]) + 100 * month(time[nSw])
+
+bearDiv = false
+bullDiv = false
+float bearExt = na
+float bullExt = na
+if not na(ph)
+    if not na(lhBar) and pivBar - lhBar <= maxGap and dayId == lhDay and ph > lhPx and cvdAtPivot < lhCvd
+        locOK = not useLoc or ph > pdh or ph > vwUp[nSw]
+        if locOK
+            bearDiv := true
+            bearExt := ph
+    lhBar := pivBar
+    lhPx := ph
+    lhCvd := cvdAtPivot
+    lhDay := dayId
+if not na(pl)
+    if not na(llBar) and pivBar - llBar <= maxGap and dayId == llDay and pl < llPx and cvdAtPivot > llCvd
+        locOK = not useLoc or pl < pdl or pl < vwDn[nSw]
+        if locOK
+            bullDiv := true
+            bullExt := pl
+    llBar := pivBar
+    llPx := pl
+    llCvd := cvdAtPivot
+    llDay := dayId
+
+// ---------- orders
+var int entryBar = na
+if strategy.position_size == 0
+    if bearDiv
+        stopPx = bearExt * (1 + bufPct / 100)
+        risk = stopPx - close
+        strategy.entry("DIV S", strategy.short)
+        strategy.exit("x S", "DIV S", stop = stopPx, limit = close - rr * risk)
+        entryBar := bar_index
+        alert('{"side":"sell","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(stopPx) + ',"tp":' + str.tostring(close - rr * risk) + '}', alert.freq_once_per_bar_close)
+    else if bullDiv
+        stopPx = bullExt * (1 - bufPct / 100)
+        risk = close - stopPx
+        strategy.entry("DIV L", strategy.long)
+        strategy.exit("x L", "DIV L", stop = stopPx, limit = close + rr * risk)
+        entryBar := bar_index
+        alert('{"side":"buy","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(stopPx) + ',"tp":' + str.tostring(close + rr * risk) + '}', alert.freq_once_per_bar_close)
+if strategy.position_size != 0 and not na(entryBar) and bar_index - entryBar >= maxHold
+    strategy.close_all(comment = "time")
+
+// ---------- visuals
+plotshape(bearDiv, "Bearish CVD divergence", shape.triangledown, location.abovebar, color.red, size = size.small)
+plotshape(bullDiv, "Bullish CVD divergence", shape.triangleup, location.belowbar, color.lime, size = size.small)
+plot(vw, "Session VWAP", color.new(color.orange, 30))
