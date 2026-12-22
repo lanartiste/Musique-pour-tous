@@ -1,0 +1,149 @@
+//@version=6
+// Liquidity-Map VWAP Order-Flow Reversal - Silence Desk (NQ / YM / US100 / US30, 5m)
+// Combines 3 ideas:
+//  1. VWAP deviation : RTH-anchored VWAP, price stretched to -/+ k sd
+//  2. "Heatmap" proxy: TradingView has no historical order book, so resting liquidity is mapped from the levels where
+//                      stops/limits cluster: prior RTH high/low, overnight high/low, unswept RTH pivots. Heat = number
+//                      of levels inside one zone (stacked liquidity).
+//  3. Order flow     : reclaim bar delta (lower-timeframe up/down volume) on the reversal side, volume >= K x average.
+// Long : low sweeps a liquidity level below VWAP-k*sd, bar closes back above it, delta>0, volume spike -> buy close.
+// Short: mirror. Stop beyond the sweep extreme + buffer. Target RTH VWAP. Flat at 15:55 NY. Max trades per day.
+// Research: trading-desk/research/LIQUIDITY_VWAP_ORDERFLOW.md -> NOT profitable across NQ/YM/US100/US30 (see report). Study tool only.
+strategy("Liquidity VWAP Order Flow", overlay = true, pyramiding = 0, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0, max_lines_count = 500, max_labels_count = 500)
+
+k        = input.float(2.0, "VWAP band (sd)", step = 0.25)
+volK     = input.float(1.5, "Reclaim bar volume (x 20-bar avg)", step = 0.1)
+useDelta = input.bool(true, "Require delta on reversal side")
+useVol   = input.bool(true, "Require volume spike")
+minHeat  = input.int(1, "Min liquidity levels swept (heat)", minval = 1)
+zoneAtr  = input.float(0.25, "Liquidity zone width (x ATR)", step = 0.05)
+pivLen   = input.int(5, "RTH pivot bars each side")
+bufAtr   = input.float(0.10, "Stop buffer (x ATR)", step = 0.05)
+maxDay   = input.int(2, "Max trades per day")
+invert   = input.bool(false, "INVERT direction (control test)")
+ltf      = input.timeframe("1", "Lower timeframe for delta")
+tz = "America/New_York"
+
+inRth  = not na(time(timeframe.period, "0930-1600", tz))
+canTrade = not na(time(timeframe.period, "0945-1530", tz))
+eodBar = not na(time(timeframe.period, "1555-1600", tz))
+nyDay = dayofmonth(time, tz)
+rthStart = inRth and (not inRth[1] or nyDay != nyDay[1])
+inOn = not inRth
+
+// ---- RTH-anchored VWAP and bands
+[vw, up, dn] = ta.vwap(hlc3, rthStart, k)
+plot(inRth ? vw : na, "RTH VWAP", color.blue, style = plot.style_linebr)
+plot(inRth ? up : na, "Upper band", color.red, style = plot.style_linebr)
+plot(inRth ? dn : na, "Lower band", color.teal, style = plot.style_linebr)
+
+// ---- liquidity map: prior RTH H/L, overnight H/L, unswept RTH pivots
+var float curRH = na
+var float curRL = na
+var float pdh = na
+var float pdl = na
+var float onh = na
+var float onl = na
+var float runOH = na
+var float runOL = na
+if rthStart
+    pdh := curRH
+    pdl := curRL
+    onh := runOH
+    onl := runOL
+    curRH := high
+    curRL := low
+    runOH := na
+    runOL := na
+else if inRth
+    curRH := math.max(curRH, high)
+    curRL := math.min(curRL, low)
+if inOn
+    runOH := na(runOH) ? high : math.max(runOH, high)
+    runOL := na(runOL) ? low : math.min(runOL, low)
+
+var array<float> pivHs = array.new<float>()
+var array<float> pivLs = array.new<float>()
+if rthStart
+    array.clear(pivHs)
+    array.clear(pivLs)
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+if inRth and inRth[pivLen] and not na(ph)
+    array.push(pivHs, ph)
+if inRth and inRth[pivLen] and not na(pl)
+    array.push(pivLs, pl)
+
+atr = ta.atr(14)
+zone = zoneAtr * atr
+
+// heat below: number of levels swept by this bar's low and reclaimed by its close (stacked liquidity)
+heatL = 0
+heatH = 0
+if inRth
+    for lvl in array.from(pdl, onl)
+        if not na(lvl) and low < lvl and close > lvl - zone
+            heatL += 1
+    for lvl in array.from(pdh, onh)
+        if not na(lvl) and high > lvl and close < lvl + zone
+            heatH += 1
+    if array.size(pivLs) > 0
+        for i = array.size(pivLs) - 1 to 0
+            lvl = array.get(pivLs, i)
+            if low < lvl
+                if close > lvl - zone
+                    heatL += 1
+                array.remove(pivLs, i)
+    if array.size(pivHs) > 0
+        for i = array.size(pivHs) - 1 to 0
+            lvl = array.get(pivHs, i)
+            if high > lvl
+                if close < lvl + zone
+                    heatH += 1
+                array.remove(pivHs, i)
+
+// ---- order flow on the reclaim bar
+[uv, dv] = request.security_lower_tf(syminfo.tickerid, ltf, [close > open ? volume : 0.0, close < open ? volume : 0.0])
+delta = array.sum(uv) - array.sum(dv)
+volSpike = volume >= volK * ta.sma(volume, 20)[1]
+
+longSetup  = canTrade and heatL >= minHeat and low <= dn and close > low + 0.5 * (high - low) and close < vw and (not useDelta or delta > 0) and (not useVol or volSpike)
+shortSetup = canTrade and heatH >= minHeat and high >= up and close < high - 0.5 * (high - low) and close > vw and (not useDelta or delta < 0) and (not useVol or volSpike)
+
+var int nDay = 0
+if rthStart
+    nDay := 0
+
+if strategy.position_size == 0 and nDay < maxDay
+    if longSetup
+        stp = low - bufAtr * atr
+        if invert
+            strategy.entry("S*", strategy.short)
+            strategy.exit("xS*", "S*", stop = vw, limit = stp)
+        else
+            strategy.entry("L", strategy.long)
+            strategy.exit("xL", "L", stop = stp, limit = vw)
+        nDay += 1
+    else if shortSetup
+        stp = high + bufAtr * atr
+        if invert
+            strategy.entry("L*", strategy.long)
+            strategy.exit("xL*", "L*", stop = vw, limit = stp)
+        else
+            strategy.entry("S", strategy.short)
+            strategy.exit("xS", "S", stop = stp, limit = vw)
+        nDay += 1
+if eodBar
+    strategy.close_all(comment = "EOD")
+
+// ---- visuals: liquidity levels (heat) and setups
+plot(inRth ? pdh : na, "Prior RTH high", color.new(color.orange, 30), style = plot.style_linebr)
+plot(inRth ? pdl : na, "Prior RTH low", color.new(color.orange, 30), style = plot.style_linebr)
+plot(inRth ? onh : na, "Overnight high", color.new(color.purple, 30), style = plot.style_linebr)
+plot(inRth ? onl : na, "Overnight low", color.new(color.purple, 30), style = plot.style_linebr)
+plotshape(longSetup, "Long setup", shape.labelup, location.belowbar, color.lime, text = "L", textcolor = color.black)
+plotshape(shortSetup, "Short setup", shape.labeldown, location.abovebar, color.red, text = "S", textcolor = color.white)
+alertcondition(longSetup, "Long setup", "Liquidity VWAP OF: LONG")
+alertcondition(shortSetup, "Short setup", "Liquidity VWAP OF: SHORT")
