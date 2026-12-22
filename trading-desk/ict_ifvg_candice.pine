@@ -7,9 +7,7 @@
 strategy("ICT Sweep + IFVG (Candice) 1m", overlay = true, pyramiding = 0,
      default_qty_type = strategy.fixed, default_qty_value = 1,
      commission_type = strategy.commission.cash_per_contract, commission_value = 2.5,
-     slippage = 2
-     max_lines_count = 500
-     max_boxes_count = 500)
+     slippage = 2, max_lines_count = 500, max_boxes_count = 500)
 
 tz      = "America/New_York"
 sess    = input.string("New York", "Kill zone", options = ["London", "New York"])
