@@ -102,8 +102,10 @@ if isOpenBar
     contDone := false
     openRng  := high - low
 inCont = tmin >= openMod and tmin < openMod + 5
-contLong  = useCont and inCont and not contDone and contDir > 0 and close > ta.highest(high, 3)[1] and close > open and strategy.position_size == 0
-contShort = useCont and inCont and not contDone and contDir < 0 and close < ta.lowest(low, 3)[1] and close < open and strategy.position_size == 0
+hi3 = ta.highest(high, 3)[1]
+lo3 = ta.lowest(low, 3)[1]
+contLong  = useCont and inCont and not contDone and contDir > 0 and close > hi3 and close > open and strategy.position_size == 0
+contShort = useCont and inCont and not contDone and contDir < 0 and close < lo3 and close < open and strategy.position_size == 0
 big = openRng > slPts
 cSL = big ? 2 * slPts : slPts
 cTP = big ? 2 * tpPts : tpPts
