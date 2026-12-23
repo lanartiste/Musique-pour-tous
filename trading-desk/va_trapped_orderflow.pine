@@ -1,0 +1,123 @@
+//@version=6
+// Value Area + Trapped/Absorbed Aggressor (DeepCharts / Bookmap video series) - Silence Desk
+// Context : prior RTH session value area (POC/VAH/VAL, 70%) built from 5m bars; bias = RTH open above / below / inside.
+// Location: prior VAH, POC, VAL only.
+// Confirm : trap bar touches the level with strong opposite delta (z <= -Z) that fails to push price
+//           (green bar or close in upper half), then within 3 bars a push bar with delta z >= +1 closes above the trap high.
+// Long at push close, stop below the lows, target 2R. Shorts mirror. 09:30-11:30 NY, max 2 trades/day.
+// Research: trading-desk/research/VA_TRAPPED_ORDERFLOW.md -> no edge found. Study tool only.
+strategy("VA Trapped Order Flow", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+Z       = input.float(1.5, "Trap delta z-score")
+rr      = input.float(2.0, "Reward : risk")
+useBias = input.bool(true, "Bias filter (open vs prior value area)")
+tolAtr  = input.float(0.25, "Level tolerance (x ATR)")
+rows    = input.int(60, "Profile rows")
+ltf     = input.timeframe("1", "Lower timeframe for delta")
+tz = "America/New_York"
+
+inRth = not na(time(timeframe.period, "0930-1600", tz))
+win   = not na(time(timeframe.period, "0930-1130", tz))
+eod   = not na(time(timeframe.period, "1555-1600", tz))
+nyDay = dayofmonth(time, tz)
+rthStart = inRth and (not inRth[1] or nyDay != nyDay[1])
+
+// ---- delta
+[uv, dv] = request.security_lower_tf(syminfo.tickerid, ltf, [close > open ? volume : 0.0, close < open ? volume : 0.0])
+delta = array.sum(uv) - array.sum(dv)
+dz = (delta - ta.sma(delta, 100)) / ta.stdev(delta, 100)
+atr = ta.atr(14)
+lo3 = ta.lowest(low, 3)
+hi3 = ta.highest(high, 3)
+
+// ---- prior RTH value area
+var array<float> sp = array.new<float>()
+var array<float> sv = array.new<float>()
+var float poc = na
+var float vah = na
+var float val = na
+var float bias = 0
+if rthStart and array.size(sp) > 10
+    lo = array.min(sp)
+    hi = array.max(sp)
+    bs = (hi - lo) / rows
+    if bs > 0
+        vols = array.new<float>(rows, 0.0)
+        for k = 0 to array.size(sp) - 1
+            r = math.min(rows - 1, int((array.get(sp, k) - lo) / bs))
+            array.set(vols, r, array.get(vols, r) + array.get(sv, k))
+        pi = array.indexof(vols, array.max(vols))
+        tot = array.sum(vols)
+        acc = array.get(vols, pi)
+        a = pi
+        z = pi
+        while acc < 0.7 * tot and (a > 0 or z < rows - 1)
+            upV = z < rows - 1 ? array.get(vols, z + 1) : -1.0
+            dnV = a > 0 ? array.get(vols, a - 1) : -1.0
+            if upV >= dnV
+                z += 1
+                acc += upV
+            else
+                a -= 1
+                acc += dnV
+        poc := lo + (pi + 0.5) * bs
+        vah := lo + (z + 1) * bs
+        val := lo + a * bs
+    array.clear(sp)
+    array.clear(sv)
+if rthStart
+    bias := na(vah) ? 0 : open > vah ? 1 : open < val ? -1 : 0
+if inRth
+    array.push(sp, hlc3)
+    array.push(sv, volume)
+
+tol = tolAtr * atr
+touchL(lv) => not na(lv) and low <= lv + tol and close >= lv - tol
+touchH(lv) => not na(lv) and high >= lv - tol and close <= lv + tol
+trapL = win and dz <= -Z and (close >= open or close >= hl2) and (touchL(vah) or touchL(poc) or touchL(val)) and (not useBias or bias >= 0)
+trapS = win and dz >= Z and (close <= open or close <= hl2) and (touchH(val) or touchH(poc) or touchH(vah)) and (not useBias or bias <= 0)
+
+var int tL = na
+var float tLh = na
+var float tLl = na
+var int tS = na
+var float tSh = na
+var float tSl = na
+if trapL
+    tL := bar_index
+    tLh := high
+    tLl := low
+if trapS
+    tS := bar_index
+    tSh := high
+    tSl := low
+var int nDay = 0
+if rthStart
+    nDay := 0
+goL = not na(tL) and bar_index > tL and bar_index - tL <= 3 and dz >= 1 and close > tLh and win
+goS = not na(tS) and bar_index > tS and bar_index - tS <= 3 and dz <= -1 and close < tSl and win
+if strategy.position_size == 0 and nDay < 2
+    if goL
+        stp = math.min(tLl, lo3) - 0.1 * atr
+        strategy.entry("L", strategy.long)
+        strategy.exit("xL", "L", stop = stp, limit = close + rr * (close - stp))
+        nDay += 1
+        tL := na
+    else if goS
+        stp = math.max(tSh, hi3) + 0.1 * atr
+        strategy.entry("S", strategy.short)
+        strategy.exit("xS", "S", stop = stp, limit = close - rr * (stp - close))
+        nDay += 1
+        tS := na
+if eod
+    strategy.close_all(comment = "EOD")
+
+plot(inRth ? vah : na, "Prior VAH", color.new(color.red, 20), style = plot.style_linebr)
+plot(inRth ? poc : na, "Prior POC", color.new(color.yellow, 20), style = plot.style_linebr)
+plot(inRth ? val : na, "Prior VAL", color.new(color.teal, 20), style = plot.style_linebr)
+plotshape(trapL, "Sellers trapped", shape.circle, location.belowbar, color.red, size = size.tiny)
+plotshape(trapS, "Buyers trapped", shape.circle, location.abovebar, color.lime, size = size.tiny)
+plotshape(goL, "LONG", shape.labelup, location.belowbar, color.lime, text = "L", textcolor = color.black)
+plotshape(goS, "SHORT", shape.labeldown, location.abovebar, color.red, text = "S", textcolor = color.white)
