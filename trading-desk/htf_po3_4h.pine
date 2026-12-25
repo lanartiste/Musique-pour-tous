@@ -1,0 +1,120 @@
+//@version=6
+// HTF Power of Three: 4H candle "wick first" model (YouTube, prop-firm trader, NQ, 1m execution) - Silence Desk mechanical version
+// Bias (daily) -> at a new 4H candle, the accumulation range = the 60 min before it opens.
+// Long: price sweeps below the accumulation low (manipulation = the 4H bottom wick), optional 1m bullish FVG after the low,
+//       then CISD = candle body closes above the open of the bearish run that made the low -> long at the close.
+// Stop: 4H candle low so far (- 1 tick). Target: accumulation high (min 1R) or fixed R. Flat when the 4H candle ends.
+// Shorts mirror. Research: trading-desk/research/HTF_PO3_4H.md -> no edge (NQ PF 0.81, ES 0.82, 1m, 2024-26). Study tool only.
+strategy("HTF PO3 4H wick model", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+biasMode = input.int(1, "Bias: 0 none, 1 prior daily candle direction, 2 close vs prior-day mid", minval = 0, maxval = 2)
+nyOnly   = input.bool(true, "Only the 10:00 NY 4H candle (else every 4H candle)")
+needFvg  = input.bool(true, "Require a 1m FVG after the sweep low")
+tgtMode  = input.int(1, "Target: 1 accumulation extreme (min 1R), 2 fixed R", minval = 1, maxval = 2)
+rr       = input.float(2.0, "Fixed R")
+accMin   = input.int(60, "Accumulation lookback (minutes)")
+entryMin = input.int(90, "Entry window after 4H open (minutes)")
+invert   = input.bool(false, "INVERT direction (control)")
+
+htf = "240"
+newH = timeframe.change(htf)
+[dO, dC, dH, dL] = request.security(syminfo.tickerid, "D", [open[1], close[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+bias = biasMode == 0 ? 0 : biasMode == 1 ? (dC > dO ? 1 : dC < dO ? -1 : 0) : (dC > (dH + dL) / 2 ? 1 : -1)
+
+nyH = hour(time, "America/New_York")
+preHi = ta.highest(high, accMin)[1]
+preLo = ta.lowest(low, accMin)[1]
+var bool active = false
+var int hStart = na
+var float accHi = na
+var float accLo = na
+var float hLo = na
+var float hHi = na
+var bool swL = false
+var bool swH = false
+var float legL = na   // open of bearish run that made the 4H low
+var float legS = na
+var bool fvgL = false
+var bool fvgS = false
+var float runDn = na
+var float runUp = na
+var bool traded = false
+
+if close < open and not (close[1] < open[1])
+    runDn := open
+if close > open and not (close[1] > open[1])
+    runUp := open
+
+if newH
+    active := not nyOnly or nyH == 10
+    hStart := bar_index
+    accHi := preHi
+    accLo := preLo
+    hLo := low
+    hHi := high
+    swL := false
+    swH := false
+    fvgL := false
+    fvgS := false
+    legL := runDn
+    legS := runUp
+    traded := false
+else
+    if low < hLo
+        hLo := low
+        legL := runDn
+        fvgL := false
+    if high > hHi
+        hHi := high
+        legS := runUp
+        fvgS := false
+if low < accLo
+    swL := true
+if high > accHi
+    swH := true
+if swL and low > high[2]
+    fvgL := true
+if swH and high < low[2]
+    fvgS := true
+
+inEntry = active and not na(hStart) and bar_index - hStart <= entryMin and not traded
+longSig  = inEntry and bias >= 0 and swL and (not needFvg or fvgL) and close > legL and close > open and close < accHi
+shortSig = inEntry and bias <= 0 and swH and (not needFvg or fvgS) and close < legS and close < open and close > accLo
+if biasMode != 0
+    longSig := longSig and bias == 1
+    shortSig := shortSig and bias == -1
+
+if strategy.position_size == 0
+    if longSig
+        stp = hLo - syminfo.mintick
+        risk = close - stp
+        tgt = tgtMode == 1 ? math.max(accHi, close + risk) : close + rr * risk
+        if invert
+            strategy.entry("S*", strategy.short)
+            strategy.exit("xS*", "S*", stop = tgt, limit = stp)
+        else
+            strategy.entry("L", strategy.long)
+            strategy.exit("xL", "L", stop = stp, limit = tgt)
+        traded := true
+    else if shortSig
+        stp = hHi + syminfo.mintick
+        risk = stp - close
+        tgt = tgtMode == 1 ? math.min(accLo, close - risk) : close - rr * risk
+        if invert
+            strategy.entry("L*", strategy.long)
+            strategy.exit("xL*", "L*", stop = tgt, limit = stp)
+        else
+            strategy.entry("S", strategy.short)
+            strategy.exit("xS", "S", stop = stp, limit = tgt)
+        traded := true
+// flatten on the last 1m bar of the 4H candle
+lastBar = (time_close(htf) - time_close) <= timeframe.in_seconds() * 1000
+if lastBar
+    strategy.close_all(comment = "4H end")
+
+plot(active ? accHi : na, "Accumulation high", color.new(color.orange, 30), style = plot.style_linebr)
+plot(active ? accLo : na, "Accumulation low", color.new(color.orange, 30), style = plot.style_linebr)
+plotshape(longSig, "Long", shape.triangleup, location.belowbar, color.lime)
+plotshape(shortSig, "Short", shape.triangledown, location.abovebar, color.red)
