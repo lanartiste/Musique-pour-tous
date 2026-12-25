@@ -1,0 +1,56 @@
+//@version=6
+// EMA 9 x VWAP cross, 3m (Vela ad reel: "$255k in October") - Silence Desk mechanical version
+// EMA 9 (close) crosses above session VWAP (source ohlc4) -> long (calls); crosses below -> short (puts).
+// Exit (reel): a candle closes through the EMA 9 against the trade. Alt exit (Vela "optimized"): 1.5 ATR stop, 3R target.
+// RTH only. Research: trading-desk/research/EMA9_VWAP_CROSS.md -> no edge (ES PF 1.05, NQ 1.00, 3m 2024-26). Study tool only.
+strategy("EMA9 x VWAP 3m", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+exitMode = input.int(1, "Exit: 1 close through EMA 9 (reel), 2 ATR stop + R target (Vela optimized)", minval = 1, maxval = 2)
+atrStop  = input.float(1.5, "ATR stop multiple")
+rr       = input.float(3.0, "R target")
+maxLoss  = input.int(2, "Max losing trades per day (daily loss limit)")
+sess     = input.session("0935-1545", "Entry window (NY)")
+invert   = input.bool(false, "INVERT direction (control)")
+
+tz = "America/New_York"
+ema9 = ta.ema(close, 9)
+vw = ta.vwap(ohlc4)
+atr = ta.atr(14)
+inWin = not na(time(timeframe.period, sess, tz))
+eod = not na(time(timeframe.period, "1555-1600", tz))
+newDay = timeframe.change("D")
+
+var int losses = 0
+if newDay
+    losses := 0
+if strategy.closedtrades > strategy.closedtrades[1]
+    if strategy.closedtrades.profit(strategy.closedtrades - 1) < 0
+        losses += 1
+
+up = ta.crossover(ema9, vw)
+dn = ta.crossunder(ema9, vw)
+goL = inWin and losses < maxLoss and (invert ? dn : up)
+goS = inWin and losses < maxLoss and (invert ? up : dn)
+
+if goL and strategy.position_size <= 0
+    strategy.entry("L", strategy.long)
+    if exitMode == 2
+        strategy.exit("xL", "L", stop = close - atrStop * atr, limit = close + rr * atrStop * atr)
+if goS and strategy.position_size >= 0
+    strategy.entry("S", strategy.short)
+    if exitMode == 2
+        strategy.exit("xS", "S", stop = close + atrStop * atr, limit = close - rr * atrStop * atr)
+if exitMode == 1
+    if strategy.position_size > 0 and close < ema9
+        strategy.close("L", comment = "EMA9")
+    if strategy.position_size < 0 and close > ema9
+        strategy.close("S", comment = "EMA9")
+if eod
+    strategy.close_all(comment = "EOD")
+
+plot(ema9, "EMA 9", color.blue)
+plot(vw, "VWAP", color.orange)
+plotshape(goL, "Long", shape.triangleup, location.belowbar, color.lime)
+plotshape(goS, "Short", shape.triangledown, location.abovebar, color.red)
