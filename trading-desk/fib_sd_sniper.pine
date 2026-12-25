@@ -1,0 +1,61 @@
+//@version=6
+// "Fibo sniper entry" reel (gold): standard-deviation projections of the last swing leg - Silence Desk mechanical version
+// Anchor leg = last confirmed swing high H and swing low L (the CHoCH / inducement leg), R = H - L.
+// Projections are drawn as zones: H + k*R .. H + (k+0.5)*R above, L - k*R .. L - (k+0.5)*R below.
+// Reel trades: BUY LIMIT at L - k*R, stop at L - (k+0.5)*R; SELL LIMIT at H + k*R, stop at H + (k+0.5)*R.
+// Target: back to the leg (L for longs / H for shorts, RR = 2k) or a fixed R multiple.
+// Research: trading-desk/research/FIB_SD_SNIPER.md -> no edge (GC 5m 2024-26: k=2 PF 0.97, k=4 PF 0.98). Study tool only.
+strategy("Fib SD sniper", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+pivLen  = input.int(5, "Swing pivot length (bars each side)")
+k       = input.float(2.0, "Projection level k (reel examples: 2, 3, 4)")
+tgtMode = input.int(2, "Target: 1 back to the leg (RR 2k), 2 fixed R", minval = 1, maxval = 2)
+rr      = input.float(3.0, "Fixed R")
+minAtr  = input.float(1.0, "Minimum leg size (x ATR)")
+invert  = input.bool(false, "INVERT: trade the breakout of the zone instead (control)")
+
+atr = ta.atr(14)
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float H = na
+var float L = na
+newLeg = false
+if not na(ph)
+    H := ph
+    newLeg := true
+if not na(pl)
+    L := pl
+    newLeg := true
+R = H - L
+ok = not na(R) and R >= minAtr * atr
+
+buyLvl  = L - k * R
+buyStp  = L - (k + 0.5) * R
+sellLvl = H + k * R
+sellStp = H + (k + 0.5) * R
+buyTgt  = tgtMode == 1 ? L : buyLvl + rr * (buyLvl - buyStp)
+sellTgt = tgtMode == 1 ? H : sellLvl - rr * (sellStp - sellLvl)
+
+if newLeg and strategy.position_size == 0
+    strategy.cancel_all()
+    if ok
+        if not invert
+            strategy.entry("L", strategy.long, limit = buyLvl, oca_name = "z", oca_type = strategy.oca.cancel)
+            strategy.exit("xL", "L", stop = buyStp, limit = buyTgt)
+            strategy.entry("S", strategy.short, limit = sellLvl, oca_name = "z", oca_type = strategy.oca.cancel)
+            strategy.exit("xS", "S", stop = sellStp, limit = sellTgt)
+        else
+            // control: sell the break of the lower zone, buy the break of the upper zone, same distances
+            strategy.entry("S*", strategy.short, stop = buyStp, oca_name = "z", oca_type = strategy.oca.cancel)
+            strategy.exit("xS*", "S*", stop = buyLvl, limit = buyStp - rr * (buyLvl - buyStp))
+            strategy.entry("L*", strategy.long, stop = sellStp, oca_name = "z", oca_type = strategy.oca.cancel)
+            strategy.exit("xL*", "L*", stop = sellLvl, limit = sellStp + rr * (sellStp - sellLvl))
+
+plot(ok ? sellStp : na, "Upper zone top", color.new(color.red, 40), style = plot.style_linebr)
+plot(ok ? sellLvl : na, "Upper zone (sell)", color.new(color.red, 0), style = plot.style_linebr)
+plot(ok ? H : na, "Leg high", color.new(color.gray, 50), style = plot.style_linebr)
+plot(ok ? L : na, "Leg low", color.new(color.gray, 50), style = plot.style_linebr)
+plot(ok ? buyLvl : na, "Lower zone (buy)", color.new(color.teal, 0), style = plot.style_linebr)
+plot(ok ? buyStp : na, "Lower zone bottom", color.new(color.teal, 40), style = plot.style_linebr)
