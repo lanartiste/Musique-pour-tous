@@ -1,0 +1,45 @@
+//@version=6
+// Gold z-score mean reversion, 1h, LONG ONLY (strategy file shown in the Enitrader / "LSE Terminal" reel) - Silence Desk port
+// From the on-screen script gold_zscore_reversion.py:
+//   Idea: fade 2-sigma dips back to the mean, but only when the trend is up (close above the 20-day SMA), a falling-knife guard.
+//   z = (close - SMA(2 days)) / stdev(2 days). Entry z <= -2. Exit: mean reversion (z >= 0), a 3x ATR stop, or a 5-day time stop.
+//   (Volatility-targeted sizing at 15% annualized is replaced by 1 contract here.)
+// Research: trading-desk/research/GOLD_ZSCORE_REVERSION.md -> loses (GC 1h 2015-26 PF 0.77). Study tool only.
+strategy("Gold z-score reversion 1h", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+barsPerDay = input.int(23, "Bars per day (1h futures ~23)")
+maDays     = input.float(2, "Z-score window (days)")
+regimeDays = input.float(20, "Trend SMA (days)")
+entryZ     = input.float(-2.0, "Entry z")
+exitZ      = input.float(0.0, "Exit z")
+atrMult    = input.float(3.0, "ATR stop multiple")
+timeDays   = input.float(5, "Time stop (days)")
+useRegime  = input.bool(true, "Trend filter (close > 20-day SMA)")
+
+n   = math.max(2, int(math.round(maDays * barsPerDay)))
+rn  = math.max(2, int(math.round(regimeDays * barsPerDay)))
+tn  = math.max(1, int(math.round(timeDays * barsPerDay)))
+m   = ta.sma(close, n)
+sd  = ta.stdev(close, n)
+z   = (close - m) / sd
+reg = ta.sma(close, rn)
+atr = ta.atr(14)
+
+var float stp = na
+var int eBar = na
+if strategy.position_size == 0 and z <= entryZ and (not useRegime or close > reg)
+    strategy.entry("L", strategy.long)
+    stp := close - atrMult * atr
+    eBar := bar_index
+if strategy.position_size > 0
+    strategy.exit("stop", "L", stop = stp)
+    if z >= exitZ
+        strategy.close("L", comment = "z>=0")
+    else if bar_index - eBar >= tn
+        strategy.close("L", comment = "time")
+
+plot(m, "Mean", color.gray)
+plot(reg, "Trend SMA", color.orange)
+plotshape(strategy.position_size == 0 and z <= entryZ and (not useRegime or close > reg), "Entry", shape.triangleup, location.belowbar, color.lime)
