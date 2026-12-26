@@ -1,0 +1,113 @@
+//@version=6
+// Prior-day volume profile pullback (Steidlmayer-style reel, 30m chart) - Silence Desk mechanical version
+// Prior RTH session profile -> POC / VAH / VAL (70% value area).
+// "If a clean trend is formed and price pulls back to the previous day's levels, this is where you execute":
+// Trend up = 30m EMA20 > EMA50 and the session opened above the prior POC. Price pulls back and touches a level
+// (POC, VAH or VAL) and the bar closes back above it (rejection) -> long. Mirror for shorts.
+// Stop: beyond the level by stopAtr x ATR (or the bar extreme). Target: R multiple. Flat at the close.
+// Research: trading-desk/research/PRIOR_DAY_POC_PULLBACK.md -> no edge (ES POC PF 0.83, NQ POC+VA 1.00, 2024-26). Study tool only.
+strategy("Prior-day POC pullback", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+rows    = input.int(60, "Profile rows")
+levels  = input.int(1, "Levels: 1 POC only, 2 POC + VAH/VAL", minval = 1, maxval = 2)
+rr      = input.float(2.0, "R target")
+stopAtr = input.float(0.5, "Stop beyond level (x ATR)")
+tolAtr  = input.float(0.1, "Touch tolerance (x ATR)")
+maxDay  = input.int(1, "Max trades per day")
+invert  = input.bool(false, "INVERT direction (control)")
+
+tz = "America/New_York"
+inRth = not na(time(timeframe.period, "0930-1600", tz))
+win   = not na(time(timeframe.period, "1000-1530", tz))
+eod   = not na(time(timeframe.period, "1555-1600", tz))
+nyDay = dayofmonth(time, tz)
+rthStart = inRth and (not inRth[1] or nyDay != nyDay[1])
+atr = ta.atr(14)
+[e20, e50] = request.security(syminfo.tickerid, "30", [ta.ema(close, 20)[1], ta.ema(close, 50)[1]], lookahead = barmerge.lookahead_on)
+
+var array<float> sp = array.new<float>()
+var array<float> sv = array.new<float>()
+var float poc = na
+var float vah = na
+var float val = na
+var float dOpen = na
+if rthStart and array.size(sp) > 10
+    lo = array.min(sp)
+    hi = array.max(sp)
+    bs = (hi - lo) / rows
+    if bs > 0
+        vols = array.new<float>(rows, 0.0)
+        for k = 0 to array.size(sp) - 1
+            r = math.min(rows - 1, int((array.get(sp, k) - lo) / bs))
+            array.set(vols, r, array.get(vols, r) + array.get(sv, k))
+        pi = array.indexof(vols, array.max(vols))
+        tot = array.sum(vols)
+        acc = array.get(vols, pi)
+        a = pi
+        z = pi
+        while acc < 0.7 * tot and (a > 0 or z < rows - 1)
+            upV = z < rows - 1 ? array.get(vols, z + 1) : -1.0
+            dnV = a > 0 ? array.get(vols, a - 1) : -1.0
+            if upV >= dnV
+                z += 1
+                acc += upV
+            else
+                a -= 1
+                acc += dnV
+        poc := lo + (pi + 0.5) * bs
+        vah := lo + (z + 1) * bs
+        val := lo + a * bs
+    array.clear(sp)
+    array.clear(sv)
+if rthStart
+    dOpen := open
+if inRth
+    array.push(sp, hlc3)
+    array.push(sv, volume)
+
+upTrend = e20 > e50 and dOpen > poc
+dnTrend = e20 < e50 and dOpen < poc
+tol = tolAtr * atr
+rejL(lv) => not na(lv) and low <= lv + tol and close > lv and close > open
+rejS(lv) => not na(lv) and high >= lv - tol and close < lv and close < open
+hitL = rejL(poc) or (levels == 2 and (rejL(vah) or rejL(val)))
+hitS = rejS(poc) or (levels == 2 and (rejS(vah) or rejS(val)))
+lvlL = rejL(poc) ? poc : rejL(vah) ? vah : val
+lvlS = rejS(poc) ? poc : rejS(vah) ? vah : val
+
+var int nDay = 0
+if rthStart
+    nDay := 0
+goL = win and upTrend and hitL and nDay < maxDay
+goS = win and dnTrend and hitS and nDay < maxDay
+if strategy.position_size == 0
+    if goL
+        stp = math.min(low, lvlL - stopAtr * atr)
+        risk = close - stp
+        if invert
+            strategy.entry("S*", strategy.short)
+            strategy.exit("xS*", "S*", stop = close + rr * risk, limit = stp)
+        else
+            strategy.entry("L", strategy.long)
+            strategy.exit("xL", "L", stop = stp, limit = close + rr * risk)
+        nDay += 1
+    else if goS
+        stp = math.max(high, lvlS + stopAtr * atr)
+        risk = stp - close
+        if invert
+            strategy.entry("L*", strategy.long)
+            strategy.exit("xL*", "L*", stop = close - rr * risk, limit = stp)
+        else
+            strategy.entry("S", strategy.short)
+            strategy.exit("xS", "S", stop = stp, limit = close - rr * risk)
+        nDay += 1
+if eod
+    strategy.close_all(comment = "EOD")
+
+plot(inRth ? vah : na, "Prior VAH", color.new(color.red, 20), style = plot.style_linebr)
+plot(inRth ? poc : na, "Prior POC", color.new(color.yellow, 0), 2, style = plot.style_linebr)
+plot(inRth ? val : na, "Prior VAL", color.new(color.teal, 20), style = plot.style_linebr)
+plotshape(goL, "Long", shape.triangleup, location.belowbar, color.lime)
+plotshape(goS, "Short", shape.triangledown, location.abovebar, color.red)

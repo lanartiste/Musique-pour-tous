@@ -1,0 +1,128 @@
+//@version=6
+// Order Flow VWAP Deviation - Silence Desk rebuild of the idea shown in the "Quant builds order flow indicator" video.
+// Session VWAP +-2 sd, session pivot highs/lows with "stops swept" dots, session volume profile (from 1m bars)
+// with high-volume rows (x avg) and buyer/seller dominance (B/S), plus the setup marker:
+// band extension + pivot sweep + engulfing bar with volume >= K x 20-bar average (+ optional delta side).
+// Research: trading-desk/research/ORDERFLOW_VWAP_DEVIATION.md -> NO robust edge (BTC borderline, ETH and gold random).
+indicator("Order Flow VWAP Deviation (Silence Desk)", overlay = true, max_boxes_count = 500, max_labels_count = 500)
+
+sdMult   = input.float(2.0, "VWAP band (sd)")
+pivLen   = input.int(5, "Pivot bars each side")
+rows     = input.int(30, "Profile rows")
+hvMult   = input.float(1.6, "High-volume row (x average)")
+volK     = input.float(1.6, "Trigger bar volume (x 20-bar avg)")
+useDelta = input.bool(true, "Trigger bar delta must agree")
+ltf      = input.timeframe("1", "Lower timeframe for profile / delta")
+profW    = input.int(40, "Profile width (bars)")
+
+newDay = timeframe.change("D")
+[vw, up, dn] = ta.vwap(hlc3, newDay, sdMult)
+plot(vw, "VWAP", color.new(color.blue, 0))
+pUp = plot(up, "Upper band", color.new(color.red, 0))
+pDn = plot(dn, "Lower band", color.new(color.teal, 0))
+
+// ---- lower timeframe data for delta and the profile
+[lp, lv, lup] = request.security_lower_tf(syminfo.tickerid, ltf, [hlc3, volume, close > open ? volume : close < open ? -volume : 0.0])
+barDelta = array.sum(lup)
+
+// ---- session pivots and sweeps
+var float pivH = na
+var float pivL = na
+if newDay
+    pivH := na
+    pivL := na
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+if not na(ph)
+    pivH := ph
+if not na(pl)
+    pivL := pl
+sweptH = not na(pivH) and high > pivH
+sweptL = not na(pivL) and low < pivL
+plotshape(sweptH, "Stops swept (high)", shape.circle, location.abovebar, color.red, size = size.tiny)
+plotshape(sweptL, "Stops swept (low)", shape.circle, location.belowbar, color.lime, size = size.tiny)
+
+var int sweepLBar = na
+var int sweepHBar = na
+var float sweepLPx = na
+var float sweepHPx = na
+if sweptL
+    if low <= dn
+        sweepLBar := bar_index
+        sweepLPx := low
+    pivL := na
+if sweptH
+    if high >= up
+        sweepHBar := bar_index
+        sweepHPx := high
+    pivH := na
+
+// ---- trigger
+volAvg = ta.sma(volume, 20)[1]
+volOK = volume >= volK * volAvg
+bullEng = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+bearEng = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+longSig = not na(sweepLBar) and bar_index - sweepLBar <= 3 and bullEng and volOK and (not useDelta or barDelta > 0) and close < vw
+shortSig = not na(sweepHBar) and bar_index - sweepHBar <= 3 and bearEng and volOK and (not useDelta or barDelta < 0) and close > vw
+if longSig
+    sweepLBar := na
+if shortSig
+    sweepHBar := na
+plotshape(longSig, "LONG setup", shape.labelup, location.belowbar, color.lime, text = "L", textcolor = color.black)
+plotshape(shortSig, "SHORT setup", shape.labeldown, location.abovebar, color.red, text = "S", textcolor = color.white)
+alertcondition(longSig, "Long setup", "Order Flow VWAP Deviation: LONG")
+alertcondition(shortSig, "Short setup", "Order Flow VWAP Deviation: SHORT")
+
+// ---- session volume profile (accumulated from lower-timeframe bars)
+var array<float> sp = array.new<float>()
+var array<float> sv = array.new<float>()
+var array<float> sd = array.new<float>()
+if newDay
+    array.clear(sp)
+    array.clear(sv)
+    array.clear(sd)
+for k = 0 to array.size(lp) - 1
+    array.push(sp, array.get(lp, k))
+    array.push(sv, array.get(lv, k))
+    array.push(sd, array.get(lup, k))
+
+var array<box> bxs = array.new<box>()
+var array<label> lbs = array.new<label>()
+if barstate.islast and array.size(sp) > 1
+    for b in bxs
+        box.delete(b)
+    for l in lbs
+        label.delete(l)
+    array.clear(bxs)
+    array.clear(lbs)
+    lo = array.min(sp)
+    hi = array.max(sp)
+    bs = (hi - lo) / rows
+    if bs > 0
+        vols = array.new<float>(rows, 0.0)
+        dels = array.new<float>(rows, 0.0)
+        for k = 0 to array.size(sp) - 1
+            r = math.min(rows - 1, int((array.get(sp, k) - lo) / bs))
+            array.set(vols, r, array.get(vols, r) + array.get(sv, k))
+            array.set(dels, r, array.get(dels, r) + array.get(sd, k))
+        mx = array.max(vols)
+        nz = 0
+        tot = 0.0
+        for r = 0 to rows - 1
+            if array.get(vols, r) > 0
+                nz += 1
+                tot += array.get(vols, r)
+        avg = tot / math.max(nz, 1)
+        for r = 0 to rows - 1
+            v = array.get(vols, r)
+            if v > 0
+                w = math.max(1, math.round(v / mx * profW))
+                mult = v / avg
+                hv = mult >= hvMult
+                col = hv ? color.new(color.orange, 20) : color.new(color.gray, 60)
+                l0 = bar_index + 5
+                array.push(bxs, box.new(l0, lo + (r + 1) * bs, l0 + w, lo + r * bs, border_color = na, bgcolor = col))
+                if hv
+                    d = array.get(dels, r)
+                    txt = str.tostring(mult, "#.#") + "x " + (d >= 0 ? "B" : "S")
+                    array.push(lbs, label.new(l0 + w, lo + (r + 0.5) * bs, txt, style = label.style_label_left, color = color.new(color.black, 100), textcolor = d >= 0 ? color.lime : color.red, size = size.tiny))

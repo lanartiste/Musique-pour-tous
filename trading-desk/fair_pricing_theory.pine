@@ -1,0 +1,147 @@
+//@version=6
+// Fair Pricing Theory (JJ Simon, Chart Fanatics), mechanical version.
+// Market: NQ / NAS100, 1-minute chart, New York time.
+// Rules and test results: trading-desk/research/FAIR_PRICING_THEORY.md
+// WARNING: in our 2021-2026 backtest, this mechanical version did worse than a
+// random direction at the same times. Use it for paper / study only.
+strategy("Fair Pricing Theory (FPT) 1m", overlay = true, pyramiding = 0,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5,
+     slippage = 2, calc_on_every_tick = false, max_lines_count = 500)
+
+// ---------------- inputs
+tz        = "America/New_York"
+sessHour  = input.int(9,  "Session open hour (NY)", group = "Session")
+sessMin   = input.int(30, "Session open minute",    group = "Session")
+winMins   = input.int(90, "Trading window (min)",   group = "Session")
+useNews   = input.bool(true, "8:30 news day: FP = pre-news price", group = "Session")
+newsMult  = input.float(4.0, "News bar = range > x * median(30)", group = "Session")
+
+mode      = input.string("Eval", "Mode", options = ["Eval", "Funded"], group = "Risk")
+slPts     = input.float(25.0, "Stop (points)",        group = "Risk")
+tpPts     = input.float(38.0, "Take profit (points)", group = "Risk")
+need80    = input.float(0.8,  "Min distance to FP as share of TP", group = "Risk")
+maxLoss   = input.int(3, "Stop after N losses in a row", group = "Risk")
+fullQty   = input.float(2, "Contracts (normal)", group = "Risk")
+halfQty   = input.float(1, "Contracts when opening candle > stop", group = "Risk")
+
+useCont   = input.bool(true, "Trade 1: opening-candle continuation", group = "Entries")
+useHTF    = input.bool(true, "Continuation only against the last 9h move", group = "Entries")
+useDisp   = input.bool(true, "Reversion: displacement candle", group = "Entries")
+useBOS    = input.bool(true, "Reversion: break of structure",  group = "Entries")
+
+// ---------------- time
+h  = hour(time, tz)
+m  = minute(time, tz)
+tmin = h * 60 + m
+openMod = sessHour * 60 + sessMin
+isOpenBar = tmin == openMod
+inWindow  = tmin >= openMod and tmin < openMod + winMins
+
+// ---------------- fair price
+var float fp       = na
+var bool  newsDay  = false
+var float newsFP   = na
+rng = high - low
+medR = ta.percentile_nearest_rank(rng, 30, 50)[1]
+if tmin == 8 * 60 + 30
+    newsDay := useNews and rng > newsMult * medR and rng > 15
+    newsFP  := open
+if isOpenBar
+    fp := newsDay ? newsFP : open
+newsWindow = newsDay and tmin > 8 * 60 + 30 and tmin < openMod
+active = inWindow or newsWindow
+if newsWindow and na(fp)
+    fp := newsFP
+if tmin == 0
+    newsDay := false
+
+// ---------------- structure (3-bar fractals, confirmed one bar later)
+var float swingLo = na
+var float swingHi = na
+if low[1] < low[2] and low[1] < low
+    swingLo := low[1]
+if high[1] > high[2] and high[1] > high
+    swingHi := high[1]
+
+// ---------------- signals
+bodyNow  = math.abs(close - open)
+bodyPrev = math.abs(close[1] - open[1])
+dispShort = close[1] > open[1] and close < open and bodyNow > bodyPrev and close < low[1]
+dispLong  = close[1] < open[1] and close > open and bodyNow > bodyPrev and close > high[1]
+bosShort  = not na(swingLo) and close < swingLo and close[1] >= swingLo
+bosLong   = not na(swingHi) and close > swingHi and close[1] <= swingHi
+
+dist   = close - fp
+tpUse  = mode == "Eval" ? tpPts : math.abs(dist)
+farOK  = math.abs(dist) >= need80 * tpPts and math.abs(dist) >= need80 * tpUse
+
+// loss streak (reset each session)
+var int streak = 0
+var int lastClosed = 0
+if isOpenBar or (newsDay and tmin == 8 * 60 + 31)
+    streak := 0
+if strategy.closedtrades > lastClosed
+    for k = lastClosed to strategy.closedtrades - 1
+        streak := strategy.closedtrades.profit(k) > 0 ? 0 : streak + 1
+    lastClosed := strategy.closedtrades
+canTrade = active and streak < maxLoss and strategy.position_size == 0 and not na(fp)
+
+revShort = canTrade and dist > 0 and farOK and ((useDisp and dispShort) or (useBOS and bosShort))
+revLong  = canTrade and dist < 0 and farOK and ((useDisp and dispLong) or (useBOS and bosLong))
+
+// opening-candle continuation (first 5 minutes)
+var int   contDir  = 0
+var bool  contDone = false
+var float openRng  = na
+mv9h = close[1] - close[540]
+if isOpenBar
+    col = math.sign(close - open)
+    mv  = mv9h
+    contDir  := (not useHTF or math.sign(mv) == -col) ? int(col) : 0
+    contDone := false
+    openRng  := high - low
+inCont = tmin >= openMod and tmin < openMod + 5
+hi3 = ta.highest(high, 3)[1]
+lo3 = ta.lowest(low, 3)[1]
+contLong  = useCont and inCont and not contDone and contDir > 0 and close > hi3 and close > open and strategy.position_size == 0
+contShort = useCont and inCont and not contDone and contDir < 0 and close < lo3 and close < open and strategy.position_size == 0
+big = openRng > slPts
+cSL = big ? 2 * slPts : slPts
+cTP = big ? 2 * tpPts : tpPts
+// big opening candle: double SL/TP, halve size (e.g. 10 MNQ -> 5 MNQ). Set size in contracts here.
+cQty = big ? halfQty : fullQty
+
+// ---------------- orders
+if contLong
+    contDone := true
+    strategy.entry("CONT L", strategy.long, qty = cQty, comment = "CONT L")
+    strategy.exit("x CL", "CONT L", stop = close - cSL, limit = close + cTP)
+else if contShort
+    contDone := true
+    strategy.entry("CONT S", strategy.short, qty = cQty, comment = "CONT S")
+    strategy.exit("x CS", "CONT S", stop = close + cSL, limit = close - cTP)
+else if revShort
+    strategy.entry("REV S", strategy.short, qty = fullQty, comment = dispShort ? "DISP S" : "BOS S")
+    strategy.exit("x RS", "REV S", stop = close + slPts, limit = close - tpUse)
+else if revLong
+    strategy.entry("REV L", strategy.long, qty = fullQty, comment = dispLong ? "DISP L" : "BOS L")
+    strategy.exit("x RL", "REV L", stop = close - slPts, limit = close + tpUse)
+
+if bosShort
+    swingLo := na
+if bosLong
+    swingHi := na
+
+// ---------------- visuals and alerts (webhook-ready)
+plot(active ? fp : na, "Fair price", color = color.new(color.yellow, 0), style = plot.style_linebr, linewidth = 2)
+plotshape(revShort, "Rev short", shape.triangledown, location.abovebar, color.red,   size = size.tiny)
+plotshape(revLong,  "Rev long",  shape.triangleup,   location.belowbar, color.lime,  size = size.tiny)
+plotshape(contLong or contShort, "Continuation", shape.diamond, location.abovebar, color.aqua, size = size.tiny)
+bgcolor(newsWindow ? color.new(color.orange, 92) : na, title = "News window")
+
+// Webhook alerts: create an alert on this strategy with "alert() function calls only"
+if revShort or contShort
+    alert('{"side":"sell","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(contShort ? cSL : slPts) + ',"tp":' + str.tostring(contShort ? cTP : tpUse) + '}', alert.freq_once_per_bar_close)
+if revLong or contLong
+    alert('{"side":"buy","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(contLong ? cSL : slPts) + ',"tp":' + str.tostring(contLong ? cTP : tpUse) + '}', alert.freq_once_per_bar_close)

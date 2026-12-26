@@ -1,0 +1,103 @@
+//@version=6
+// 9 EMA + Fibonacci Pivot Points intraday strategy (@tradexpavan reel, Nifty 5m) - Silence Desk mechanical version
+// Daily Fibonacci pivots from the prior day: P, R/S1 = P +- 0.382 range, R/S2 = 0.618, R/S3 = 1.0.
+// Mode 1 "reversal" : close crosses EMA9 (up for long) on a bar that touched a pivot level -> enter at close.
+// Mode 2 "breakout" : price on the EMA9 side (close < EMA9 for short) closes through a pivot level -> enter at close.
+// Stop: beyond the signal bar extreme (+ buffer). Target: next pivot level (min 1R) or fixed R multiple.
+// Research: trading-desk/research/EMA9_FIB_PIVOTS.md -> no edge (Nifty mode1 PF 0.86, mode2 1.05 before real costs; NQ 1.00). Study tool only.
+strategy("9 EMA + Fib Pivots", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5, slippage = 1,
+     margin_long = 0, margin_short = 0)
+
+mode     = input.int(1, "Mode: 1 = EMA reversal at pivot, 2 = pivot break with EMA trend", minval = 1, maxval = 2)
+useNext  = input.bool(true, "Target = next pivot level (else fixed R)")
+rr       = input.float(2.0, "Fixed R multiple")
+tolAtr   = input.float(0.25, "Pivot touch tolerance (x ATR)")
+bufAtr   = input.float(0.05, "Stop buffer (x ATR)")
+sess     = input.session("0930-1500", "Entry window (exchange time)")
+flatSess = input.session("1515-1530", "Flatten window (exchange time)")
+maxDay   = input.int(2, "Max trades per day")
+invert   = input.bool(false, "INVERT direction (control)")
+
+ema9 = ta.ema(close, 9)
+atr = ta.atr(14)
+[dh, dl, dc] = request.security(syminfo.tickerid, "D", [high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+P = (dh + dl + dc) / 3
+rg = dh - dl
+levels = array.from(P - rg, P - 0.618 * rg, P - 0.382 * rg, P, P + 0.382 * rg, P + 0.618 * rg, P + rg)
+
+inWin = not na(time(timeframe.period, sess))
+flat  = not na(time(timeframe.period, flatSess))
+newDay = timeframe.change("D")
+tol = tolAtr * atr
+
+touched = false
+brokeUp = false
+brokeDn = false
+for lv in levels
+    if low <= lv + tol and high >= lv - tol
+        touched := true
+    if close > lv and close[1] <= lv
+        brokeUp := true
+    if close < lv and close[1] >= lv
+        brokeDn := true
+
+crossUp = close > ema9 and close[1] <= ema9[1]
+crossDn = close < ema9 and close[1] >= ema9[1]
+longSig  = inWin and (mode == 1 ? crossUp and touched : brokeUp and close > ema9 and close > open)
+shortSig = inWin and (mode == 1 ? crossDn and touched : brokeDn and close < ema9 and close < open)
+
+nextAbove(x) =>
+    float r = na
+    for lv in levels
+        if lv > x and (na(r) or lv < r)
+            r := lv
+    r
+nextBelow(x) =>
+    float r = na
+    for lv in levels
+        if lv < x and (na(r) or lv > r)
+            r := lv
+    r
+na_ = nextAbove(close)
+nb_ = nextBelow(close)
+
+var int nDay = 0
+if newDay
+    nDay := 0
+if strategy.position_size == 0 and nDay < maxDay
+    if longSig
+        stp = low - bufAtr * atr
+        risk = close - stp
+        tgt = useNext and not na(na_) ? math.max(na_, close + risk) : close + rr * risk
+        if invert
+            strategy.entry("S*", strategy.short)
+            strategy.exit("xS*", "S*", stop = tgt, limit = stp)
+        else
+            strategy.entry("L", strategy.long)
+            strategy.exit("xL", "L", stop = stp, limit = tgt)
+        nDay += 1
+    else if shortSig
+        stp = high + bufAtr * atr
+        risk = stp - close
+        tgt = useNext and not na(nb_) ? math.min(nb_, close - risk) : close - rr * risk
+        if invert
+            strategy.entry("L*", strategy.long)
+            strategy.exit("xL*", "L*", stop = tgt, limit = stp)
+        else
+            strategy.entry("S", strategy.short)
+            strategy.exit("xS", "S", stop = stp, limit = tgt)
+        nDay += 1
+if flat
+    strategy.close_all(comment = "EOD")
+
+plot(ema9, "EMA 9", color.blue)
+plot(P, "P", color.gray, style = plot.style_stepline)
+plot(P + 0.382 * rg, "R1", color.red, style = plot.style_stepline)
+plot(P + 0.618 * rg, "R2", color.red, style = plot.style_stepline)
+plot(P + rg, "R3", color.red, style = plot.style_stepline)
+plot(P - 0.382 * rg, "S1", color.green, style = plot.style_stepline)
+plot(P - 0.618 * rg, "S2", color.green, style = plot.style_stepline)
+plot(P - rg, "S3", color.green, style = plot.style_stepline)
+plotshape(longSig, "Long", shape.triangleup, location.belowbar, color.lime)
+plotshape(shortSig, "Short", shape.triangledown, location.abovebar, color.red)

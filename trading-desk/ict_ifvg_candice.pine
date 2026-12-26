@@ -1,0 +1,171 @@
+//@version=6
+// ICT scalping model (Candice, Chart Fanatics): liquidity sweep + inverted FVG.
+// NQ / NAS100, 1-minute chart, New York time.
+// Rules and test results: trading-desk/research/ICT_IFVG_CANDICE.md
+// WARNING: in our 2021-2026 backtest the mechanical version was ~breakeven in NY and
+// negative in London after costs, not better than random direction. Paper / study only.
+strategy("ICT Sweep + IFVG (Candice) 1m", overlay = true, pyramiding = 0,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 2.5,
+     slippage = 2, max_lines_count = 500, max_boxes_count = 500)
+
+tz      = "America/New_York"
+sess    = input.string("New York", "Kill zone", options = ["London", "New York"])
+capLon  = input.float(25, "Max stop London (pts)")
+capNY   = input.float(40, "Max stop New York (pts)")
+rr      = input.float(2.0, "Reward : risk (min 1:2)")
+margin  = input.float(1.0, "IFVG: close beyond the gap by (pts)")
+winBars = input.int(30, "Bars allowed after the sweep")
+qty     = input.float(1, "Contracts")
+
+tmin = hour(time, tz) * 60 + minute(time, tz)
+isLon = sess == "London"
+zStart = isLon ? 120 : 540
+zEnd   = isLon ? 300 : 660
+inZone = tmin >= zStart and tmin < zEnd
+cap = isLon ? capLon : capNY
+
+// ---------- liquidity pools
+var float asiaH = na
+var float asiaL = na
+var float lonH  = na
+var float lonL  = na
+var float dayH  = na
+var float dayL  = na
+var float pdh   = na
+var float pdl   = na
+newGlobex = tmin == 18 * 60 or (tmin > 18 * 60 and tmin[1] < 18 * 60)
+if newGlobex
+    pdh := dayH
+    pdl := dayL
+    dayH := high
+    dayL := low
+else
+    dayH := math.max(nz(dayH, high), high)
+    dayL := math.min(nz(dayL, low), low)
+if tmin == 20 * 60
+    asiaH := high
+    asiaL := low
+else if tmin > 20 * 60
+    asiaH := math.max(asiaH, high)
+    asiaL := math.min(asiaL, low)
+if tmin == 120
+    lonH := high
+    lonL := low
+else if tmin > 120 and tmin < 300
+    lonH := math.max(lonH, high)
+    lonL := math.min(lonL, low)
+
+// highs/lows made after each pool was formed (to drop pools already run before the zone)
+var float postAsiaH = na
+var float postAsiaL = na
+var float postLonH  = na
+var float postLonL  = na
+var float postPdH   = na
+var float postPdL   = na
+if tmin == 0
+    postAsiaH := high
+    postAsiaL := low
+else
+    postAsiaH := math.max(nz(postAsiaH, high), high)
+    postAsiaL := math.min(nz(postAsiaL, low), low)
+if tmin == 300
+    postLonH := high
+    postLonL := low
+else
+    postLonH := math.max(nz(postLonH, high), high)
+    postLonL := math.min(nz(postLonL, low), low)
+if newGlobex
+    postPdH := high
+    postPdL := low
+else
+    postPdH := math.max(nz(postPdH, high), high)
+    postPdL := math.min(nz(postPdL, low), low)
+
+// pools frozen at zone start
+var float buyPool  = na   // lowest untouched buy-side level (shorts after its sweep)
+var float sellPool = na   // highest untouched sell-side level (longs after its sweep)
+pPdH = postPdH[1]
+pPdL = postPdL[1]
+pAsH = postAsiaH[1]
+pAsL = postAsiaL[1]
+pLoH = postLonH[1]
+pLoL = postLonL[1]
+if tmin == zStart
+    bp = float(na)
+    sp = float(na)
+    if not na(pdh) and pPdH < pdh
+        bp := pdh
+    if not na(asiaH) and pAsH < asiaH
+        bp := na(bp) ? asiaH : math.min(bp, asiaH)
+    if not na(pdl) and pPdL > pdl
+        sp := pdl
+    if not na(asiaL) and pAsL > asiaL
+        sp := na(sp) ? asiaL : math.max(sp, asiaL)
+    if not isLon
+        if pLoH < lonH
+            bp := na(bp) ? lonH : math.min(bp, lonH)
+        if pLoL > lonL
+            sp := na(sp) ? lonL : math.max(sp, lonL)
+    buyPool := bp
+    sellPool := sp
+
+// ---------- sweeps
+var int sweepLo = na
+var int sweepHi = na
+var bool doneL = false
+var bool doneS = false
+if tmin == zStart
+    sweepLo := na
+    sweepHi := na
+    doneL := false
+    doneS := false
+if inZone and na(sweepLo) and not na(sellPool) and low < sellPool
+    sweepLo := bar_index
+if inZone and na(sweepHi) and not na(buyPool) and high > buyPool
+    sweepHi := bar_index
+
+// ---------- fair value gaps (latest of each kind)
+var float bearTop = na
+var int bearBar = na   // bearish FVG: high < low[2]; top = low[2]
+var float bullBot = na
+var int bullBar = na   // bullish FVG: low > high[2]; bottom = high[2]
+if high < low[2]
+    bearTop := low[2]
+    bearBar := bar_index
+if low > high[2]
+    bullBot := high[2]
+    bullBar := bar_index
+
+// ---------- entries
+longSig = inZone and not doneL and not na(sweepLo) and bar_index > sweepLo and bar_index - sweepLo <= winBars
+     and not na(bearBar) and bearBar >= sweepLo - 15 and bearBar < bar_index
+     and close > open and close > bearTop + margin and strategy.position_size == 0
+shortSig = inZone and not doneS and not na(sweepHi) and bar_index > sweepHi and bar_index - sweepHi <= winBars
+     and not na(bullBar) and bullBar >= sweepHi - 15 and bullBar < bar_index
+     and close < open and close < bullBot - margin and strategy.position_size == 0
+
+lowSince  = ta.lowest(low, math.max(1, nz(bar_index - sweepLo, 0) + 1))
+highSince = ta.highest(high, math.max(1, nz(bar_index - sweepHi, 0) + 1))
+slL = math.max(close - lowSince + 1, 5)
+slS = math.max(highSince - close + 1, 5)
+
+if longSig and slL <= cap
+    doneL := true
+    strategy.entry("IFVG L", strategy.long, qty = qty)
+    strategy.exit("x L", "IFVG L", stop = close - slL, limit = close + rr * slL)
+    alert('{"side":"buy","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(close - slL) + ',"tp":' + str.tostring(close + rr * slL) + '}', alert.freq_once_per_bar_close)
+if shortSig and slS <= cap
+    doneS := true
+    strategy.entry("IFVG S", strategy.short, qty = qty)
+    strategy.exit("x S", "IFVG S", stop = close + slS, limit = close - rr * slS)
+    alert('{"side":"sell","symbol":"' + syminfo.ticker + '","price":' + str.tostring(close) + ',"sl":' + str.tostring(close + slS) + ',"tp":' + str.tostring(close - rr * slS) + '}', alert.freq_once_per_bar_close)
+
+// ---------- visuals
+plot(inZone ? buyPool : na, "Buy-side pool", color.red, 1, plot.style_linebr)
+plot(inZone ? sellPool : na, "Sell-side pool", color.lime, 1, plot.style_linebr)
+plotshape(inZone and bar_index == sweepLo, "Sweep low", shape.xcross, location.belowbar, color.lime, size = size.tiny)
+plotshape(inZone and bar_index == sweepHi, "Sweep high", shape.xcross, location.abovebar, color.red, size = size.tiny)
+plotshape(longSig and slL <= cap, "IFVG long", shape.triangleup, location.belowbar, color.lime, size = size.small)
+plotshape(shortSig and slS <= cap, "IFVG short", shape.triangledown, location.abovebar, color.red, size = size.small)
+bgcolor(inZone ? color.new(color.blue, 94) : na, title = "Kill zone")

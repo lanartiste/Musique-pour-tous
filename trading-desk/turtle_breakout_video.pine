@@ -1,0 +1,38 @@
+//@version=6
+// Turtle Breakout (rules as described in the video, overnight version)
+// Long only. Entry: break of 20-day high. Exit: first of fixed 2xATR(20) stop or 10-day low trail.
+// Risk: 2% of high-water-mark equity per trade.
+strategy("Turtle Breakout — video rules", overlay=true, initial_capital=100000,
+     commission_type=strategy.commission.percent, commission_value=0.02, slippage=1,
+     margin_long=100, process_orders_on_close=false)
+
+entryLen = input.int(20, "Entry high (days)")
+trailLen = input.int(10, "Trail low (days)")
+atrLen   = input.int(20, "ATR length")
+atrMult  = input.float(2.0, "ATR stop multiple")
+riskPct  = input.float(2.0, "Risk % of high-water mark")
+
+hh  = ta.highest(high, entryLen)
+ll  = ta.lowest(low, trailLen)
+atr = ta.atr(atrLen)
+
+var float hwm = strategy.initial_capital
+hwm := math.max(hwm, strategy.equity)
+
+var float fixedStop = na
+if strategy.position_size > 0 and na(fixedStop)
+    fixedStop := strategy.position_avg_price - atrMult * atr[1]
+if strategy.position_size == 0
+    fixedStop := na
+
+if strategy.position_size == 0
+    riskPerUnit = atrMult * atr
+    qty = math.min(hwm * riskPct / 100 / riskPerUnit, strategy.equity / hh)
+    if qty > 0
+        strategy.entry("L", strategy.long, qty=qty, stop=hh)
+
+if strategy.position_size > 0
+    strategy.exit("X", "L", stop=math.max(nz(fixedStop, strategy.position_avg_price - atrMult * atr), ll))
+
+plot(hh, "20d high", color.green)
+plot(ll, "10d low", color.orange)
